@@ -38,6 +38,47 @@
 
 static const char *TAG = "c6-sdio-ota";
 
+/*
+ * Target co-processor version for this run. Pass it at build time instead of editing
+ * this file, e.g.
+ *
+ *     pio run -e crowpanel-p4-50 -t upload --upload-port /dev/ttyUSB0   # after
+ *     PLATFORMIO_BUILD_FLAGS=-DC6_TARGET_FW=2.12.13
+ *
+ * The value is only ever used as text and as three numbers, so it needs no quoting:
+ * both -DC6_TARGET_FW=2.12.13 and -DC6_TARGET_FW='"2.12.13"' work.
+ */
+#ifndef C6_TARGET_FW
+#define C6_TARGET_FW 2.12.13
+#endif
+
+#define C6_STR_(x) #x
+#define C6_STR(x) C6_STR_(x)
+#define C6_TARGET_FW_VERSION C6_STR(C6_TARGET_FW)
+
+static uint32_t c6_target_major = 0;
+static uint32_t c6_target_minor = 0;
+static uint32_t c6_target_patch = 0;
+
+static void c6_target_version_init(void)
+{
+    const char *p = C6_TARGET_FW_VERSION;
+    while (*p != '\0' && (*p < '0' || *p > '9')) {
+        p++;
+    }
+    if (sscanf(p, "%" SCNu32 ".%" SCNu32 ".%" SCNu32, &c6_target_major, &c6_target_minor, &c6_target_patch) != 3) {
+        ESP_LOGE(TAG, "[FAIL] Unparsable C6_TARGET_FW '%s' - expected MAJOR.MINOR.PATCH", C6_TARGET_FW_VERSION);
+        c6_target_major = 0;
+        c6_target_minor = 0;
+        c6_target_patch = 0;
+    }
+}
+
+static bool c6_version_matches(const esp_hosted_coprocessor_fwver_t *ver)
+{
+    return ver->major1 == c6_target_major && ver->minor1 == c6_target_minor && ver->patch1 == c6_target_patch;
+}
+
 static void halt(void)
 {
     ESP_LOGI(TAG, "HALTED.");
@@ -59,12 +100,12 @@ static bool phase_query_version(void) {
     if (ret == ESP_OK) {
         ESP_LOGI(TAG, "[DIAG] C6 firmware: %" PRIu32 ".%" PRIu32 ".%" PRIu32,
                  ver.major1, ver.minor1, ver.patch1);
-        if (ver.major1 == 2 && ver.minor1 == 12 && ver.patch1 == 3) {
-            ESP_LOGI(TAG, "[PASS] C6 already at v2.12.3 — OTA not needed");
+        if (c6_version_matches(&ver)) {
+            ESP_LOGI(TAG, "[PASS] C6 already at v%s — OTA not needed", C6_TARGET_FW_VERSION);
             return true;
         }
-        ESP_LOGI(TAG, "[DIAG] C6 needs upgrade from %" PRIu32 ".%" PRIu32 ".%" PRIu32 " to 2.12.3",
-                 ver.major1, ver.minor1, ver.patch1);
+        ESP_LOGI(TAG, "[DIAG] C6 needs upgrade from %" PRIu32 ".%" PRIu32 ".%" PRIu32 " to %s",
+                 ver.major1, ver.minor1, ver.patch1, C6_TARGET_FW_VERSION);
     } else {
         ESP_LOGW(TAG, "[WARN] Version query failed: %s (0x%x) — expected for v2.3.0 (RPC timeout)",
                  esp_err_to_name(ret), ret);
@@ -122,10 +163,10 @@ static void phase_verify(void) {
     if (ret == ESP_OK) {
         ESP_LOGI(TAG, "[DIAG] C6 version after OTA: %" PRIu32 ".%" PRIu32 ".%" PRIu32,
                  ver.major1, ver.minor1, ver.patch1);
-        if (ver.major1 == 2 && ver.minor1 == 12 && ver.patch1 == 3) {
-            ESP_LOGI(TAG, "[PASS] *** C6 UPGRADED TO v2.12.3 — SUCCESS ***");
+        if (c6_version_matches(&ver)) {
+            ESP_LOGI(TAG, "[PASS] *** C6 UPGRADED TO v%s — SUCCESS ***", C6_TARGET_FW_VERSION);
         } else {
-            ESP_LOGW(TAG, "[WARN] Version changed but not to 2.12.3 — unexpected");
+            ESP_LOGW(TAG, "[WARN] Version changed but not to %s — unexpected", C6_TARGET_FW_VERSION);
         }
     } else {
         ESP_LOGW(TAG, "[WARN] Post-OTA version query failed: %s (0x%x)", esp_err_to_name(ret), ret);
@@ -139,12 +180,15 @@ void setup(void)
     ESP_LOGW(TAG, "==========================================================");
     ESP_LOGW(TAG, "  C6 SDIO OTA — CrowPanel ESP32-P4");
     ESP_LOGW(TAG, "  Target: ESP32-C6 upgrade via SDIO");
+    ESP_LOGW(TAG, "  Target co-processor version: %s", C6_TARGET_FW_VERSION);
     ESP_LOGW(TAG, "  Host WiFi: DISABLED (SDIO transport only)");
     ESP_LOGW(TAG, "==========================================================");
 
     ESP_LOGW(TAG, "[PHASE] 0/5 INIT start t=%" PRId64 "ms", ms_since_boot());
 
     esp_err_t ret;
+
+    c6_target_version_init();
 
     ret = nvs_flash_init();
     if (ret != ESP_OK) {
@@ -188,7 +232,7 @@ void setup(void)
     bool already_upgraded = phase_query_version();
     if (already_upgraded) {
         ESP_LOGW(TAG, "[PHASE] 5/5 SUMMARY t=%" PRId64 "ms", ms_since_boot());
-        ESP_LOGW(TAG, "  RESULT: C6 already at v2.12.3 — no OTA needed");
+        ESP_LOGW(TAG, "  RESULT: C6 already at v%s — no OTA needed", C6_TARGET_FW_VERSION);
         halt();
     }
 
